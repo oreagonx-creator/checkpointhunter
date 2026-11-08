@@ -400,7 +400,7 @@
   </div>
 
   <div class="brand-footer">Checkpoint Hunter System &middot; Checkpoint Mission</div>
-  <div class="brand-version">Ver.1.9</div>
+  <div class="brand-version">Ver.2.0</div>
 
   <!-- RULES -->
   <div id="rulesCard" class="card hidden">
@@ -552,7 +552,7 @@
     timerInterval: null, statusPollInterval: null,
     watchId: null, activeCPs: [], checkingIn: false, myPos: null,
     lastPosForDistance: null, totalDistanceWalked: 0,
-    startTime: null, finishTime: null, endTime: null, rerollBusy: false
+    startTime: null, finishTime: null, endTime: null, rerollBusy: false, rerollCount: null, rerollLockUntil: 0
   };
   const REROLL_COST_MS = 10 * 60 * 1000; // 10 นาที ต่อการสุ่ม 1 ครั้ง
 
@@ -1015,6 +1015,7 @@
       updateTimerText(getRemainingMs());
     }
 
+    if (typeof status.rerollCount === "number") state.rerollCount = status.rerollCount; // จำนวนครั้งที่สุ่มตามเซิร์ฟเวอร์ ใช้กันหักเวลาซ้ำ
     state.score = status.score;
     document.getElementById("scoreNow").textContent = status.score;
     const offset = DIAL_CIRC * (1 - status.score / TARGET_SCORE);
@@ -1263,6 +1264,10 @@
 
   rerollBtn.addEventListener("click", () => {
     if (getRemainingMs() < REROLL_COST_MS || state.rerollBusy) return;
+    if (state.rerollLockUntil > Date.now()) {
+      alert("ระบบกำลังตรวจสอบผลการสุ่มครั้งก่อน กรุณารอสักครู่แล้วลองใหม่");
+      return;
+    }
     rerollConfirmOverlay.classList.remove("hidden");
   });
   document.getElementById("rerollConfirmNo").addEventListener("click", closeRerollConfirm);
@@ -1281,10 +1286,16 @@
     rerollBtn.disabled = true;
     rerollBtn.textContent = "กำลังสุ่ม...";
 
+    // จำนวนครั้งที่สุ่มที่เรารู้ตอนกด: ส่งไปให้เซิร์ฟเวอร์ ถ้าไม่ตรงกับในชีตแปลว่าสุ่มไปแล้ว เซิร์ฟเวอร์จะไม่หักเวลาซ้ำ
+    const knownCount = typeof state.rerollCount === "number" ? state.rerollCount : null;
+    const params = { action: "rerollCheckpoints", id: state.id };
+    if (knownCount !== null) params.expected = knownCount;
+
     try {
-      // retryNetwork:false = ถ้าเน็ตสะดุดไม่ส่งซ้ำเอง (กัน server หักเวลา 10 นาทีซ้ำสองรอบ) แต่ลองใหม่ได้ตอนระบบคิวเต็ม
-      const res = await callApi({ action: "rerollCheckpoints", id: state.id }, {
+      // retryNetwork:false = ถ้าเน็ตสะดุดไม่ส่งซ้ำเอง แต่ลองใหม่ได้ตอนระบบคิวเต็ม และตัดคำขอที่ไม่มีคำตอบเกิน 30 วินาที
+      const res = await callApi(params, {
         retryNetwork: false,
+        timeoutMs: 30000,
         onBusyRetry: () => { rerollBtn.textContent = "⏳ รอคิว..."; }
       });
 
@@ -1296,8 +1307,28 @@
       }
 
       renderStatus(res); // renderStatus sync ตัวนับเวลาให้เองแล้ว (รวมถึงเวลาที่หักไป 10 นาทีจากการสุ่ม)
+      if (res.alreadyApplied) {
+        alert("ระบบสุ่มพิกัดให้แล้ว (ไม่หักเวลาซ้ำ) กรุณาดูจุดที่แสดงอยู่ตอนนี้");
+      }
     } catch (e) {
-      alert("เชื่อมต่อไม่สำเร็จ: " + e.message);
+      // ไม่ทราบผล (เน็ตช้า/ตอบกลับไม่ทัน): เซิร์ฟเวอร์อาจสุ่มและหักเวลาไปแล้ว จึงดึงสถานะล่าสุดมาตรวจเองก่อน ห้ามให้กดซ้ำทันที
+      state.rerollLockUntil = Date.now() + 20000;
+      rerollBtn.textContent = "กำลังตรวจสอบ...";
+      try {
+        const fresh = await callApi({ action: "getStatus", id: state.id }, { timeoutMs: 30000 });
+        if (fresh && fresh.success) {
+          const applied = knownCount !== null && typeof fresh.rerollCount === "number" && fresh.rerollCount > knownCount;
+          renderStatus(fresh);
+          state.rerollLockUntil = 0;
+          alert(applied
+            ? "สุ่มพิกัดสำเร็จแล้ว (เน็ตช้าทำให้ตอบกลับไม่ทัน) ระบบอัปเดตจุดและเวลาให้เรียบร้อย ไม่ต้องกดซ้ำ"
+            : "เน็ตช้า สุ่มพิกัดยังไม่ถูกบันทึก (ไม่หักเวลา) ลองกดสุ่มอีกครั้งได้");
+        } else {
+          alert("เชื่อมต่อไม่สำเร็จ และยังไม่ทราบผลการสุ่ม กรุณารอสักครู่ ตรวจจุดและเวลาที่แสดงก่อนกดสุ่มซ้ำ");
+        }
+      } catch (e2) {
+        alert("เชื่อมต่อไม่สำเร็จ และยังไม่ทราบผลการสุ่ม กรุณารอสักครู่ ตรวจจุดและเวลาที่แสดงก่อนกดสุ่มซ้ำ");
+      }
     } finally {
       state.rerollBusy = false;
       rerollBtn.innerHTML = "🔀 สุ่มใหม่<br>(-10 นาที)";
