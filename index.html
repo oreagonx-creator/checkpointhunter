@@ -399,7 +399,7 @@
   </div>
 
   <div class="brand-footer">Checkpoint Hunter System &middot; Checkpoint Mission</div>
-  <div class="brand-version">Ver.2.2</div>
+  <div class="brand-version">Ver.2.3</div>
 
   <!-- RULES -->
   <div id="rulesCard" class="card hidden">
@@ -734,9 +734,53 @@
     document.getElementById("creditCheckOverlay").classList.add("hidden");
   });
 
-  // ---------- หน้าเลือกโหมด: RUNNER ยังทดสอบแยกลิงก์อยู่ ล็อกไว้ก่อนในหน้านี้ ----------
+  // ---------- หน้าเลือกโหมด: การ์ด RUNNER ----------
+  // ล็อกไว้เสมอจนกว่าระบบ RUNNER (โปรเจกต์ Apps Script แยก) จะตอบว่า "เปิดทุกคน" อยู่ (แอดมินสั่งที่หน้า runner-admin > เปิด/ปิด)
+  // อ่านค่าไม่ได้ = ถือว่าปิด ค่าที่อ่านได้จำไว้ในเครื่อง 5 นาที (RUNNER_CFG_TTL_MS) ฝั่งเซิร์ฟเวอร์ RUNNER ล็อกการเริ่มเกมซ้ำอีกชั้นเสมอ
+  const RUNNER_API_URL = "https://script.google.com/macros/s/AKfycbxAH5QVEpQPXYHSRV3s47o0oqfT_GEO-PgYfFVzOEH7H9LUIDEpUGVxWW74BBwnOr4R/exec";
+  const RUNNER_PAGE_URL = "https://oreagonx-creator.github.io/runner/"; // หน้าเล่นโหมด RUNNER
+  const RUNNER_CFG_TTL_MS = 5 * 60 * 1000;
+  let runnerOpen = false;
+
+  function setRunnerCard(open) {
+    runnerOpen = open;
+    const el = document.getElementById("modeNextLevel");
+    el.classList.toggle("locked", !open);
+    el.title = open ? "" : "เร็วๆ นี้";
+    el.querySelector(".mode-badge").innerHTML = open ? "&#10140;" : "&#128274;";
+    el.querySelector(".mode-icon").innerHTML = open ? "&#127939;" : "&#128274;";
+    el.querySelector(".mode-desc").textContent = open ? "วิ่งตามเส้นทาง รับ 2 เครดิต" : "COMING SOON";
+  }
+  function fetchRunnerConfig() {
+    return new Promise((resolve, reject) => {
+      const cb = "rcfg_" + Math.random().toString(36).slice(2), sc = document.createElement("script");
+      const t = setTimeout(() => { window[cb] = () => { delete window[cb]; }; sc.remove(); reject(new Error("timeout")); }, 5000);
+      window[cb] = (d) => { clearTimeout(t); resolve(d); delete window[cb]; sc.remove(); };
+      sc.onerror = () => { clearTimeout(t); reject(new Error("network")); delete window[cb]; sc.remove(); };
+      sc.src = RUNNER_API_URL + "?action=getConfig&callback=" + cb;
+      document.body.appendChild(sc);
+    });
+  }
+  (async function initRunnerCard() {
+    try {
+      const c = JSON.parse(localStorage.getItem("ch_runner_cfg") || "null");
+      if (c && typeof c.open === "boolean" && Date.now() - c.at >= 0 && Date.now() - c.at < RUNNER_CFG_TTL_MS) { setRunnerCard(c.open); return; }
+    } catch (e) { /* อ่านค่าที่จำไว้ไม่ได้ ถามเซิร์ฟเวอร์ */ }
+    try {
+      const d = await fetchRunnerConfig();
+      const open = !!(d && d.success && d.effective === "open");
+      setRunnerCard(open);
+      try { localStorage.setItem("ch_runner_cfg", JSON.stringify({ open, at: Date.now() })); } catch (e) { /* ไม่เป็นไร */ }
+    } catch (e) { setRunnerCard(false); }
+  })();
   document.getElementById("modeNextLevel").addEventListener("click", () => {
-    alert("โหมด RUNNER ยังไม่เปิดให้เล่นที่นี่ เร็วๆ นี้ครับ");
+    if (!runnerOpen) { alert("โหมด RUNNER ยังไม่เปิดให้เล่นที่นี่ เร็วๆ นี้ครับ"); return; }
+    // ส่งชื่อ/SAP ID ที่กรอกไว้ไปให้หน้า RUNNER (หน้าอยู่โดเมนเดียวกัน ใช้ localStorage ร่วมกัน)
+    try {
+      const n = document.getElementById("pName").value.trim(), i = document.getElementById("pId").value.trim();
+      if (n && /^100\d{5}$/.test(i)) { localStorage.setItem("runner_prefill_name", n); localStorage.setItem("runner_prefill_id", i); }
+    } catch (e) { /* ไม่เป็นไร */ }
+    window.location.href = RUNNER_PAGE_URL;
   });
   const rulesCard = document.getElementById("rulesCard");
   const gameArea = document.getElementById("gameArea");
