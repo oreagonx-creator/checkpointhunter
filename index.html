@@ -741,6 +741,8 @@
   const RUNNER_PAGE_URL = "https://oreagonx-creator.github.io/runner/"; // หน้าเล่นโหมด RUNNER
   const RUNNER_CFG_TTL_MS = 5 * 60 * 1000;
   let runnerOpen = false;
+  let runnerEffective = "closed"; // closed | trial | open (จากเซิร์ฟเวอร์ RUNNER)
+  const runnerAccessCache = {};   // SAP ID -> เข้าได้ไหม (จำไว้ในหน้านี้)
 
   function setRunnerCard(open) {
     runnerOpen = open;
@@ -749,32 +751,57 @@
     el.title = open ? "" : "เร็วๆ นี้";
     el.querySelector(".mode-badge").innerHTML = open ? "&#10140;" : "&#128274;";
     el.querySelector(".mode-icon").innerHTML = open ? "&#127939;" : "&#128274;";
-    el.querySelector(".mode-desc").textContent = open ? "วิ่งตามเส้นทาง รับ 2 เครดิต" : "COMING SOON";
+    el.querySelector(".mode-desc").textContent = open ? (runnerEffective === "trial" ? "ทดลอง · รับ 2 เครดิต" : "วิ่งตามเส้นทาง รับ 2 เครดิต") : "COMING SOON";
   }
-  function fetchRunnerConfig() {
+  function runnerJsonp(params, timeoutMs) {
     return new Promise((resolve, reject) => {
       const cb = "rcfg_" + Math.random().toString(36).slice(2), sc = document.createElement("script");
-      const t = setTimeout(() => { window[cb] = () => { delete window[cb]; }; sc.remove(); reject(new Error("timeout")); }, 5000);
+      const t = setTimeout(() => { window[cb] = () => { delete window[cb]; }; sc.remove(); reject(new Error("timeout")); }, timeoutMs || 5000);
       window[cb] = (d) => { clearTimeout(t); resolve(d); delete window[cb]; sc.remove(); };
       sc.onerror = () => { clearTimeout(t); reject(new Error("network")); delete window[cb]; sc.remove(); };
-      sc.src = RUNNER_API_URL + "?action=getConfig&callback=" + cb;
+      sc.src = RUNNER_API_URL + "?" + new URLSearchParams({ ...params, callback: cb }).toString();
       document.body.appendChild(sc);
     });
   }
+  // โหมดทดลอง: ตรวจว่า SAP ID ที่กรอกอยู่ในรายชื่อทดลองไหม (ถ้าใช่ ปลดล็อกการ์ดให้เฉพาะคนนั้น)
+  async function refreshRunnerAccess() {
+    if (runnerEffective === "open") return;
+    const id = document.getElementById("pId").value.trim();
+    if (runnerEffective !== "trial" || !/^100\d{5}$/.test(id)) { setRunnerCard(false); return; }
+    if (id in runnerAccessCache) { setRunnerCard(runnerAccessCache[id]); return; }
+    try {
+      const d = await runnerJsonp({ action: "checkAccess", id });
+      const ok = !!(d && d.success && d.allowed);
+      runnerAccessCache[id] = ok;
+      if (document.getElementById("pId").value.trim() === id) setRunnerCard(ok);
+    } catch (e) { setRunnerCard(false); }
+  }
+  document.getElementById("pId").addEventListener("input", () => { if (runnerEffective === "trial") refreshRunnerAccess(); });
+
   (async function initRunnerCard() {
     try {
       const c = JSON.parse(localStorage.getItem("ch_runner_cfg") || "null");
-      if (c && typeof c.open === "boolean" && Date.now() - c.at >= 0 && Date.now() - c.at < RUNNER_CFG_TTL_MS) { setRunnerCard(c.open); return; }
+      if (c && typeof c.eff === "string" && Date.now() - c.at >= 0 && Date.now() - c.at < RUNNER_CFG_TTL_MS) {
+        runnerEffective = c.eff; setRunnerCard(c.eff === "open"); refreshRunnerAccess(); return;
+      }
     } catch (e) { /* อ่านค่าที่จำไว้ไม่ได้ ถามเซิร์ฟเวอร์ */ }
     try {
-      const d = await fetchRunnerConfig();
-      const open = !!(d && d.success && d.effective === "open");
-      setRunnerCard(open);
-      try { localStorage.setItem("ch_runner_cfg", JSON.stringify({ open, at: Date.now() })); } catch (e) { /* ไม่เป็นไร */ }
-    } catch (e) { setRunnerCard(false); }
+      const d = await runnerJsonp({ action: "getConfig" });
+      runnerEffective = (d && d.success && (d.effective === "open" || d.effective === "trial")) ? d.effective : "closed";
+      setRunnerCard(runnerEffective === "open");
+      try { localStorage.setItem("ch_runner_cfg", JSON.stringify({ eff: runnerEffective, at: Date.now() })); } catch (e) { /* ไม่เป็นไร */ }
+      refreshRunnerAccess();
+    } catch (e) { runnerEffective = "closed"; setRunnerCard(false); }
   })();
   document.getElementById("modeNextLevel").addEventListener("click", () => {
-    if (!runnerOpen) { alert("โหมด RUNNER ยังไม่เปิดให้เล่นที่นี่ เร็วๆ นี้ครับ"); return; }
+    if (!runnerOpen) {
+      if (runnerEffective === "trial" && !/^100\d{5}$/.test(document.getElementById("pId").value.trim())) {
+        alert("กรอก SAP ID ให้ครบ 8 หลักก่อน ระบบจะตรวจสิทธิ์เข้าโหมด RUNNER (ตอนนี้เปิดให้เฉพาะกลุ่มทดลอง)");
+      } else {
+        alert("โหมด RUNNER ยังไม่เปิดให้เล่นที่นี่ เร็วๆ นี้ครับ");
+      }
+      return;
+    }
     // ส่งชื่อ/SAP ID ที่กรอกไว้ไปให้หน้า RUNNER (หน้าอยู่โดเมนเดียวกัน ใช้ localStorage ร่วมกัน)
     try {
       const n = document.getElementById("pName").value.trim(), i = document.getElementById("pId").value.trim();
